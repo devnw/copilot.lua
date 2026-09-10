@@ -1,3 +1,7 @@
 tests/logs
 tests/env.lua
-tests/deps
+deps/
+.worktrees/
+/copilot/
+
+tests/files/test.txt

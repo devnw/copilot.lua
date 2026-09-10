@@ -1,79 +1,141 @@
-local child = MiniTest.new_child_neovim()
+local child_helper = require("tests.child_helper")
+local child = child_helper.new_child_neovim("test_auth")
 local u = require("tests.utils")
-local env = require("tests.env")
-
-local config_path = require("copilot.auth").find_config_path()
-local config_path_renamed = config_path .. "_temp_renamed"
 
 local T = MiniTest.new_set({
   hooks = {
-    pre_once = function()
-      if vim.fn.filereadable("./tests/logs/test_auth.log") == 1 then
-        vim.fn.delete("./tests/logs/test_auth.log")
-      end
-
-      if vim.fn.isdirectory(config_path) == 1 then
-        vim.fn.rename(config_path, config_path_renamed)
-      end
-    end,
+    pre_once = function() end,
     pre_case = function()
-      child.restart({ "-u", "tests/scripts/minimal_init.lua" })
-      child.lua("M = require('copilot')")
-      child.lua("c = require('copilot.client')")
-      child.lua("s = require('copilot.status')")
-      child.lua("cmd = require('copilot.command')")
-      child.lua("a = require('copilot.api')")
-      child.lua("logger = require('copilot.logger')")
+      child.run_pre_case(true)
     end,
     post_once = function()
       child.stop()
-
-      if vim.fn.isdirectory(config_path_renamed) == 1 then
-        vim.fn.rename(config_path_renamed, config_path)
-      end
     end,
   },
 })
 
 T["auth()"] = MiniTest.new_set()
 
--- TODO: This test currently assumes you are not auth'd, so the token env var cannot be used
 T["auth()"]["auth before attaching, should not give error"] = function()
-  child.lua([[M.setup({
-    logger = {
-      file_log_level = vim.log.levels.TRACE,
-      file = "./tests/logs/test_auth.log",
-      trace_lsp = "verbose",
-      log_lsp_messages = true,
-      trace_lsp_progress = true,
-    },
-  })]])
-
-  vim.loop.sleep(500)
+  child.configure_copilot()
   child.cmd("Copilot auth")
-  vim.loop.sleep(500)
-  local messages = child.cmd_capture("messages")
-  u.expect_match(messages, ".*Online.*Enabled.*")
+
+  local messages = child.lua([[
+    local messages = ""
+    local function has_passed()
+      messages = vim.api.nvim_exec("messages", { output = true }) or ""
+      return string.find(messages, ".*Authenticated as GitHub user.*") ~= nil
+    end
+
+    vim.wait(5000, function()
+      return has_passed()
+    end, 50)
+
+    return messages
+  ]])
+
+  u.expect_match(messages, ".*Authenticated as GitHub user.*")
 end
 
 T["auth()"]["auth issue replication"] = function()
-  child.fn.setenv("GITHUB_COPILOT_TOKEN", env.COPILOT_TOKEN)
-  child.lua([[M.setup({
-    logger = {
-      file_log_level = vim.log.levels.TRACE,
-      file = "./tests/logs/test_auth.log",
-      trace_lsp = "verbose",
-      log_lsp_messages = true,
-      trace_lsp_progress = true,
-    },
-  })]])
-
-  vim.loop.sleep(500)
+  child.configure_copilot()
   child.cmd("Copilot auth")
-  vim.loop.sleep(500)
+
+  child.lua([[
+    local messages = ""
+    local function has_passed()
+      messages = vim.api.nvim_exec("messages", { output = true }) or ""
+      return string.find(messages, ".*Authenticated as GitHub user.*") ~= nil
+    end
+
+    vim.wait(5000, function()
+      return has_passed()
+    end, 50)
+  ]])
+
   child.cmd("Copilot status")
-  local messages = child.cmd_capture("messages")
-  u.expect_match(messages, ".*Online.*Authenticated.*")
+
+  local messages = child.lua([[
+    local messages = ""
+    local function has_passed()
+      messages = vim.api.nvim_exec("messages", { output = true }) or ""
+      return string.find(messages, ".*Online.*") ~= nil
+    end
+
+    vim.wait(5000, function()
+      return has_passed()
+    end, 50)
+
+    return messages
+  ]])
+
+  u.expect_match(messages, ".*Online.*")
+end
+
+T["auth()"]["auth info reports authentication status from the LSP"] = function()
+  child.configure_copilot()
+  child.cmd("Copilot auth info")
+
+  local messages = child.lua([[
+    local messages = ""
+    local function has_passed()
+      messages = vim.api.nvim_exec("messages", { output = true }) or ""
+      return string.find(messages, ".*Authenticated as GitHub user: someUser.*") ~= nil
+    end
+
+    vim.wait(5000, function()
+      return has_passed()
+    end, 50)
+
+    return messages
+  ]])
+
+  u.expect_match(messages, ".*Authenticated as GitHub user: someUser.*")
+end
+
+T["auth()"]["is_authenticated when not authed returns false"] = function()
+  child.configure_copilot()
+
+  local result = child.lua([[
+    local auth = require("copilot.auth")
+    local auth_result = auth.is_authenticated()
+    return tostring(auth_result)
+  ]])
+
+  u.expect_match(result, "false")
+end
+
+T["auth()"]["is_authenticated when authed returns true"] = function()
+  child.configure_copilot()
+  child.cmd("Copilot auth")
+
+  child.lua([[
+    local messages = ""
+    local function has_passed()
+      messages = vim.api.nvim_exec("messages", { output = true }) or ""
+      return string.find(messages, ".*Authenticated as GitHub user.*") ~= nil
+    end
+
+    vim.wait(5000, function()
+      return has_passed()
+    end, 50)
+  ]])
+
+  local result = child.lua([[
+    local auth_result = ""
+    local function has_passed()
+      auth_result = require("copilot.auth").is_authenticated() or ""
+      return auth_result == true
+    end
+
+    vim.wait(5000, function()
+      return has_passed()
+    end, 50)
+
+    return tostring(auth_result)
+  ]])
+
+  u.expect_match(result, "true")
 end
 
 return T

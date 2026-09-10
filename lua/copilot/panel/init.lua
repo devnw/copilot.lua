@@ -4,12 +4,13 @@ local config = require("copilot.config")
 local hl_group = require("copilot.highlight").group
 local util = require("copilot.util")
 local logger = require("copilot.logger")
+local utils = require("copilot.panel.utils")
+local keymaps = require("copilot.keymaps")
 
 local M = {
   handlers = require("copilot.panel.handlers"),
 }
 local marker_prefix = "[copilot] "
-local panel_uri_prefix = "copilot://"
 
 local panel = {
   ---@type vim.lsp.Client
@@ -44,8 +45,11 @@ local panel = {
     ratio = 0.4,
   },
 
+  ---@type boolean
   auto_refresh = false,
   keymap = {},
+  ---@type boolean
+  keymaps_set = false,
 }
 
 ---@param text string
@@ -64,21 +68,6 @@ local function get_display_lines(text)
   end
 
   return lines
-end
-
----@return string panelUri
-local function panel_uri_from_doc_uri(doc_uri)
-  return doc_uri:gsub("^file://", panel_uri_prefix)
-end
-
----@return string doc_uri
-local function panel_uri_to_doc_uri(panel_uri)
-  return panel_uri:gsub("^" .. panel_uri_prefix, "file://")
-end
-
----@param bufname string
-local function is_panel_uri(bufname)
-  return bufname:sub(1, #panel_uri_prefix) == panel_uri_prefix
 end
 
 function panel:lock()
@@ -215,7 +204,8 @@ function panel:accept()
     return
   end
 
-  local bufnr = vim.uri_to_bufnr(panel_uri_to_doc_uri(self.panel_uri))
+  local doc_uri = utils.panel_uri_to_doc_uri(self.panel_uri)
+  local bufnr = vim.uri_to_bufnr(doc_uri)
   local winid = vim.fn.bufwinid(bufnr)
 
   if not vim.api.nvim_buf_is_loaded(bufnr) or winid == -1 then
@@ -248,6 +238,12 @@ function panel:accept()
 end
 
 function panel:close()
+  keymaps.unset_keymap_if_exists("i", panel.keymap.open, self.bufnr)
+  keymaps.unset_keymap_if_exists("n", panel.keymap.accept, self.bufnr)
+  keymaps.unset_keymap_if_exists("n", panel.keymap.jump_prev, self.bufnr)
+  keymaps.unset_keymap_if_exists("n", panel.keymap.jump_next, self.bufnr)
+  keymaps.unset_keymap_if_exists("n", panel.keymap.refresh, self.bufnr)
+
   if self.bufnr and vim.api.nvim_win_is_valid(self.bufnr) then
     self:unlock():clear():lock()
   end
@@ -257,38 +253,12 @@ function panel:close()
   end
 end
 
-local function set_keymap(bufnr)
-  if panel.keymap.accept then
-    vim.keymap.set("n", panel.keymap.accept, M.accept, {
-      buffer = bufnr,
-      desc = "[copilot] (panel) accept",
-      silent = true,
-    })
-  end
-
-  if panel.keymap.jump_prev then
-    vim.keymap.set("n", panel.keymap.jump_prev, M.jump_prev, {
-      buffer = bufnr,
-      desc = "[copilot] (panel) jump prev",
-      silent = true,
-    })
-  end
-
-  if panel.keymap.jump_next then
-    vim.keymap.set("n", panel.keymap.jump_next, M.jump_next, {
-      buffer = bufnr,
-      desc = "[copilot] (panel) jump next",
-      silent = true,
-    })
-  end
-
-  if panel.keymap.refresh then
-    vim.keymap.set("n", panel.keymap.refresh, M.refresh, {
-      buffer = bufnr,
-      desc = "[copilot] (panel) refresh",
-      silent = true,
-    })
-  end
+function M.set_keymap(bufnr)
+  keymaps.register_keymap("n", panel.keymap.accept, M.accept, "[copilot] (panel) accept", bufnr)
+  keymaps.register_keymap("n", panel.keymap.jump_prev, M.jump_prev, "[copilot] (panel) jump prev", bufnr)
+  keymaps.register_keymap("n", panel.keymap.jump_next, M.jump_next, "[copilot] (panel) jump next", bufnr)
+  keymaps.register_keymap("n", panel.keymap.refresh, M.refresh, "[copilot] (panel) refresh", bufnr)
+  M.keymaps_set = true
 end
 
 function panel:ensure_bufnr()
@@ -307,7 +277,7 @@ function panel:ensure_bufnr()
       vim.api.nvim_set_option_value(name, value, { buf = self.bufnr })
     end
 
-    set_keymap(self.bufnr)
+    M.set_keymap(self.bufnr)
   end
 
   vim.api.nvim_buf_set_name(self.bufnr, self.panel_uri)
@@ -334,8 +304,6 @@ function panel:ensure_winid()
     right = { cmd_prefix = "vertical botright ", winsize_fn = get_width },
     bottom = { cmd_prefix = "botright ", winsize_fn = get_height },
     left = { cmd_prefix = "vertical topleft ", winsize_fn = get_width },
-    horizontal = { cmd_prefix = "horizontal ", winsize_fn = get_height },
-    vertical = { cmd_prefix = "vertical ", winsize_fn = get_width },
   }
 
   local split_info = split_map[position]
@@ -373,7 +341,7 @@ function panel:ensure_winid()
   if self.auto_refresh then
     vim.api.nvim_create_autocmd({ "TextChangedI", "TextChangedP" }, {
       group = self.augroup,
-      buffer = vim.uri_to_bufnr(panel_uri_to_doc_uri(self.panel_uri)),
+      buffer = vim.uri_to_bufnr(utils.panel_uri_to_doc_uri(self.panel_uri)),
       callback = function()
         self.state.auto_refreshing = true
         self:refresh()
@@ -467,14 +435,8 @@ function panel:refresh()
   if not auto_refreshing and self.state.was_insert then
     vim.cmd("stopinsert")
   else
-    local utf16_index
+    local utf16_index = vim.str_utfindex(self.state.line, "utf-16")
     -- assume cursor at end of line
-    if vim.fn.has("nvim-0.11") == 1 then
-      utf16_index = vim.str_utfindex(self.state.line, "utf-16")
-    else
-      ---@diagnostic disable-next-line: missing-parameter
-      _, utf16_index = vim.str_utfindex(self.state.line)
-    end
     params.doc.position.character = utf16_index
     params.position.character = params.doc.position.character
   end
@@ -500,7 +462,7 @@ end
 function panel:init()
   local doc = util.get_doc()
 
-  if is_panel_uri(doc.uri) then
+  if utils.is_panel_uri(doc.uri) then
     -- currently inside the panel itself
     M.refresh()
     return
@@ -512,15 +474,11 @@ function panel:init()
     return
   end
 
-  self.panel_uri = panel_uri_from_doc_uri(doc.uri)
+  self.panel_uri = utils.panel_uri_from_doc_uri(doc.uri)
   self.filetype = vim.bo.filetype
-
   self:ensure_bufnr()
-
   self:ensure_winid()
-
   self:refresh()
-
   vim.api.nvim_set_current_win(self.winid)
 end
 
@@ -544,8 +502,18 @@ function M.toggle()
   end
 end
 
+function M.close()
+  if panel.winid and vim.api.nvim_win_is_valid(panel.winid) then
+    panel:close()
+  end
+end
+
+function M.is_open()
+  return (panel.winid and vim.api.nvim_win_is_valid(panel.winid)) or false
+end
+
 function M.refresh()
-  vim.api.nvim_buf_call(vim.uri_to_bufnr(panel_uri_to_doc_uri(panel.panel_uri)), function()
+  vim.api.nvim_buf_call(vim.uri_to_bufnr(utils.panel_uri_to_doc_uri(panel.panel_uri)), function()
     panel:refresh()
   end)
 end
@@ -577,10 +545,10 @@ function M.setup()
   end
 
   panel.auto_refresh = opts.auto_refresh or false
-
   panel.keymap = opts.keymap or {}
   panel.layout = vim.tbl_deep_extend("force", panel.layout, opts.layout or {})
 
+  -- not buffer specific
   if panel.keymap.open then
     vim.keymap.set("i", panel.keymap.open, M.open, {
       desc = "[copilot] (panel) open",
@@ -601,12 +569,7 @@ function M.teardown()
     return
   end
 
-  if panel.keymap.open then
-    vim.keymap.del("i", panel.keymap.open)
-  end
-
   panel:close()
-
   panel.setup_done = false
 end
 

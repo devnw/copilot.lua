@@ -1,5 +1,21 @@
 {
-  "runtime.version": "Lua 5.1",
-  "workspace.library": ["deps"],
-  "workspace.ignoreDir": ["deps"]
+  "runtime": {
+    "version": "LuaJIT",
+    "pathStrict": true
+  },
+  "type": {
+    "checkTableShape": true
+  },
+  "workspace": {
+    "library": [
+      "${env:VIMRUNTIME}"
+    ]
+  },
+  "diagnostics.globals": [
+    "describe",
+    "it",
+    "before_each",
+    "MiniTest",
+    "after_each"
+  ]
 }

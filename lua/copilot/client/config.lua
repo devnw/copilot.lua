@@ -12,12 +12,8 @@ local callbacks = {}
 ---@param overrides table<string, any>
 ---@param client CopilotClient
 function M.prepare_client_config(overrides, client)
-  if lsp.binary.initialization_failed then
-    client.startup_error = "initialization of copilot-language-server failed"
-    return
-  end
-
   client.startup_error = nil
+  local generation = client.setup_generation
 
   local cmd = lsp.get_execute_command()
 
@@ -66,6 +62,9 @@ function M.prepare_client_config(overrides, client)
     telemetry = { ---@type github_settings_telemetry
       telemetryLevel = "all",
     },
+    advanced = {
+      timeout = 30000, -- 30 seconds instead of indefinite
+    },
   }
 
   if proxy_uri then
@@ -111,16 +110,35 @@ function M.prepare_client_config(overrides, client)
         api.notify_set_trace(lsp_client, trace_params)
 
         -- prevent requests to copilot prior to being initialized
+        if client.setup_generation ~= generation or client.id ~= lsp_client.id then
+          return
+        end
         client.initialized = true
 
         for _, callback in ipairs(callbacks) do
           callback(lsp_client)
+        end
+
+        local token_env_set = (os.getenv("GITHUB_COPILOT_TOKEN") ~= nil) or (os.getenv("GH_COPILOT_TOKEN") ~= nil)
+
+        if token_env_set then
+          require("copilot.auth").signin()
+        end
+
+        require("copilot.nes").setup(lsp_client)
+
+        -- Validate configured model on startup
+        if config.copilot_model and config.copilot_model ~= "" then
+          require("copilot.model").validate_current()
         end
       end)
     end,
     on_exit = function(code, _, client_id)
       if client.id == client_id then
         vim.schedule(function()
+          if client.id ~= client_id then
+            return
+          end
           client.teardown()
           client.id = nil
           client.capabilities = nil

@@ -1,4 +1,5 @@
 local logger = require("copilot.logger")
+
 ---@class CopilotApi
 local M = {
   ---@deprecated
@@ -19,11 +20,11 @@ function M.request(client, method, params, callback)
   params.bufnr = nil
 
   if callback then
-    return client.request(method, params, callback, bufnr)
+    return client:request(method, params, callback, bufnr)
   end
 
   local co = coroutine.running()
-  client.request(method, params, function(err, data, ctx)
+  client:request(method, params, function(err, data, ctx)
     coroutine.resume(co, err, data, ctx)
   end, bufnr)
   return coroutine.yield()
@@ -32,12 +33,7 @@ end
 ---@return boolean sent
 function M.notify(client, method, params)
   logger.trace("api notify:", method, params)
-
-  if vim.fn.has("nvim-0.11") == 1 then
-    return client:notify(method, params)
-  else
-    return client.notify(method, params)
-  end
+  return client:notify(method, params)
 end
 
 ---@alias copilot_editor_info { name: string, version: string }
@@ -134,7 +130,7 @@ function M.notify_shown(client, params, callback)
   return M.request(client, "notifyShown", params, callback)
 end
 
----@alias copilot_get_completions_data_completion { displayText: string, position: { character: integer, line: integer }, range: { ['end']: { character: integer, line: integer }, start: { character: integer, line: integer } }, text: string, uuid: string }
+---@alias copilot_get_completions_data_completion { displayText: string, position: { character: integer, line: integer }, range: { ['end']: { character: integer, line: integer }, start: { character: integer, line: integer } }, text: string, uuid: string, partial_text: string }
 ---@alias copilot_get_completions_data { completions: copilot_get_completions_data_completion[] }
 
 ---@return any|nil err
@@ -157,5 +153,15 @@ end
 
 ---@alias copilot_window_show_document { uri: string, external?: boolean, takeFocus?: boolean, selection?: boolean }
 ---@alias copilot_window_show_document_result { success: boolean }
+
+---@alias copilot_model { id: string, modelName: string, scopes: string[], preview?: boolean, default?: boolean }
+---@alias copilot_models_data copilot_model[]
+
+---@return any|nil err
+---@return copilot_models_data data
+---@return table ctx
+function M.get_models(client, callback)
+  return M.request(client, "copilot/models", {}, callback)
+end
 
 return M
